@@ -177,11 +177,12 @@ class AuditLog:
 # CRYPTOGRAPHIC SECURITY ATTESTATION
 # ============================================================
 def sign_record(state: Dict[str, Any], secret_key: bytes, keep_private: bool = False) -> str:
-    """Signs public dictionary state configurations via HMAC-SHA256.
+    """Signs a dictionary state via HMAC-SHA256.
 
-    Fields whose names start with an underscore are left out, unless `keep_private` is true. The audit trail
-    signs every field, so one added to a signed line afterwards is noticed."""
-    payload = to_canonical_json(state if keep_private else drop_private_fields(state)).encode()
+    Every field is signed, including one whose name starts with an underscore, so one added or changed
+    afterwards is noticed. Only the signature field `_sig` is left out, because it holds the result. With
+    `keep_private` true nothing is left out, which the audit trail relies on."""
+    payload = to_canonical_json(state if keep_private else {k: v for k, v in state.items() if k != "_sig"}).encode()
     return hmac.new(secret_key, payload, hashlib.sha256).hexdigest()
 
 
