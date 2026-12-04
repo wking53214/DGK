@@ -495,3 +495,18 @@ def test_the_audit_log_refuses_to_follow_a_planted_symlink(tmp_path):
     with pytest.raises(OSError):
         AuditLog(str(link))
     assert target.read_text() == "untouched"
+
+
+def test_signature_covers_underscore_fields():
+    state = {"value": 42, "_note": "original"}
+    state["_sig"] = sign_record(state, b"key")
+    assert verify_record(state, b"key")
+    state["_note"] = "edited"
+    assert not verify_record(state, b"key")
+
+
+def test_signature_notices_an_underscore_field_added_afterwards():
+    state = {"value": 42}
+    state["_sig"] = sign_record(state, b"key")
+    state["_approved_by"] = "someone"
+    assert not verify_record(state, b"key")

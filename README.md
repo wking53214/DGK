@@ -139,8 +139,8 @@ reading the code.
 - The signature on an audit line now covers every field, including one whose
   name starts with an underscore. Before this was fixed (EXECUTED 2026-11-18), one
   added to a signed line afterwards (for example `_approved_by`) was not noticed
-  on restart. The standalone `sign_record` function still leaves such fields out
-  unless it is called with `keep_private=True`; the audit trail does.
+  on restart. The standalone `sign_record` function now signs them too and
+  leaves out only the `_sig` field that holds the result.
 
 **Identity**
 - The token is never stored. The registry keeps only a SHA-256 digest of it,
