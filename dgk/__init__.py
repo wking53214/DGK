@@ -3,20 +3,23 @@ DGK -- Distributed Governance Control Engine.
 
 A governance kernel for systems that must be able to prove, afterwards, what
 they did and why. Every accepted operation lands in an append-only ledger whose
-entries are chained by SHA-256 and signed with HMAC, so a later edit to the
-record is detectable rather than merely discouraged.
+entries are chained by SHA-256 (unkeyed, so the chain shows an edit but does not
+prove who wrote it), and the outcome is also written to an audit trail that is
+chained and signed with HMAC.
 
-A transaction runs through five stages, and any of the first three can stop it:
+A transaction first has its caller checked (identity.py), then runs through
+these stages, and any of the first four can stop it:
 
   1. Telemetry is classified into an operational regime, with hysteresis so a
      system on a threshold does not oscillate between regimes  (stability.py)
   2. Perimeter interceptors accept or reject the request, failing
      closed and naming the rule that rejected it              (interceptors.py)
-  3. The proposed state transition is checked against a validation manifest of
+  3. Health limits on the telemetry are checked              (interceptors.py)
+  4. The proposed state transition is checked against a validation manifest of
      invariants before anything is committed                       (ledger.py)
-  4. The event is appended to a partitioned, hash-chained store and the
+  5. The event is appended to a partitioned, hash-chained store and the
      projected state is rebuilt from it                            (ledger.py)
-  5. Text is checked for compliance and normalized            (linguistics.py)
+  6. Text is checked for compliance and normalized            (linguistics.py)
 
 Then the whole outcome is written to a signed audit log, after the commit (audit.py)
 
