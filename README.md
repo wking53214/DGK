@@ -8,6 +8,8 @@ whether to accept it, and writes a record of what happened.
 original repository was lost, and this code was rebuilt from a conversation
 export. See `PROVENANCE.md` and `RECONSTRUCTION.md`.
 
+Contents: [Role](#role-within-tack), [What it does](#what-it-does-per-transaction), [Restart](#restart-and-recovery), [CNS connection](#optional-cns-connection), [Known gaps](#known-gaps), [What works](#what-works-and-is-tested), [Running it](#running-it), [Files and formats](#files-and-formats), [Modules](#modules), [Open items](#known-open-items).
+
 ## Role Within ≡TACK
 
 - **What it is.** A single-process prototype kernel: per transaction it checks health telemetry and text, decides to commit or refuse, and writes a hash-chained ledger and a signed audit trail.
@@ -34,8 +36,8 @@ you rely on the record for anything.
    digest and may write only to the partitions it was granted. Anything that
    is not a string is refused. This runs first, so an unauthorized request
    cannot change any state.
-2. Validates the five telemetry values (latency, abort rate, retry rate, load
-   depth, determinism). A value that is not a finite, non-negative number is
+2. Validates the five telemetry values (`latency`, `abort_rate`, `reentry_rate`
+   (the retry rate), `load_depth`, `determinism_index`). A value that is not a finite, non-negative number is
    refused. Booleans are refused too. The whole map is committed to the ledger,
    extra keys included, so anything in it that cannot be recorded (an object,
    a non-finite number, a non-string key, nesting past 8 levels, a cycle) is
@@ -51,7 +53,7 @@ you rely on the record for anything.
    match survives case, invisible characters, lookalike Cyrillic and Greek
    letters, and punctuation or spaces inside the word.
 5. Rejects the request if a health limit is breached (latency above 500, abort
-   rate above 0.25, retry rate above 2.0).
+   rate above 0.25, retry rate `reentry_rate` above 2.0).
 6. Checks the invariants. The only invariant can never fail (see gaps).
 7. Commits the event to the ledger file.
 8. Checks the text for sycophantic phrasing and first-person identity
@@ -210,6 +212,8 @@ reading the code.
 
 ## Running it
 
+Clone the repository first (no package named `dgk` is published): `git clone https://github.com/wking53214/DGK.git && cd DGK`. Python 3.10 or later; the kernel has no runtime dependency.
+
 ```bash
 pip install -e .               # or: pip install -e ".[reservoir]"
 
@@ -243,6 +247,18 @@ result = kernel.process_transaction(
 # -> transaction_status COMMITTED, a block hash, a ledger sequence number,
 #    and scrubbed text "We are using complete models."
 ```
+
+## Files and formats
+
+Checked 2026-12-09 by running a commit and a refusal in a throwaway directory. One `log_path` gives three files, all created owner-only (0600):
+
+- `<log_path>`: the audit trail, one JSON line per record, with `prev_signature`, `signature`, `signature_algorithm` (`hmac-sha256`) and `key_id`. A commit line also holds `caller_id`, `partition_id`, `stream_sequence_index`, `blockchain_hash_head`, `operational_regime`, `boundary_pass`, `boundary_faults`, `linguistic_anomalies`, `telemetry_reading` and `timestamp`. A refusal line holds `event` (`refused`), `cause` and `reason` instead.
+- `<log_path>.ledger`: the hash-chained event file, one JSON line per event (`sequence_no`, `entity_id`, `actor_id`, `event_type`, `delta`, `hash`, and others). The `delta` is the telemetry map as committed.
+- `<log_path>.key`: the audit signing key, created on first use. Pass `key_path=` to keep it elsewhere.
+
+A committed transaction returns `transaction_status` `COMMITTED`, `scrubbed_text`, `compliance_anomalies`, `stability_profile`, `ledger_sequence` and `block_hash`. A refusal returns `transaction_status` `REJECTED`, `exception_details` and `refusal_cause` (for example `TELEMETRY_INVALID` for an empty map).
+
+Settings: `DGK_AUDIT_LOG` sets the log path when `log_path=` is not passed; one of the two is required. `DGK_REQUIRE_CNS=1` is read by the tests only, to fail instead of skip the CNS tests. The optional `cns` extra pins CNS `v4.4.0` (`pyproject.toml`). Count the tests with the summary line of `python3 -m pytest tests/ -q`, not from a stored number.
 
 ## Modules
 
