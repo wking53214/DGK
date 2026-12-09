@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "dgk"
 version = "4.0.0"
-description = "Distributed Governance Control Engine - hash-chained event ledger, perimeter interceptors, and control-theory regime classification"
+description = "Distributed Governance Control Engine (one process, not a distributed system) - hash-chained event ledger, perimeter interceptors, and control-theory regime classification"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
 dependencies = []
