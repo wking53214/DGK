@@ -38,9 +38,12 @@ you rely on the record for anything.
    cannot change any state.
 2. Validates the five telemetry values (`latency`, `abort_rate`, `reentry_rate`
    (the retry rate), `load_depth`, `determinism_index`). A value that is not a finite, non-negative number is
-   refused. A numeric string such as `"134.2"` is accepted and converted, but the
-   ledger stores the string while the audit trail signs the number, so the next
-   start refuses with `LedgerAuditMismatch` (EXECUTED 2026-12-10 at `39e493b`). Booleans are refused too. The whole map is committed to the ledger,
+   refused. A numeric string such as `"134.2"` is accepted and converted, but if
+   that transaction commits, the ledger stores the string while the audit trail
+   signs the number, so every later start refuses with `LedgerAuditMismatch`,
+   whose message wrongly says the ledger was rewritten (EXECUTED 2026-12-10 at
+   `39e493b`). A refused transaction writes nothing to the ledger, so it is not
+   affected. Booleans are refused too. The whole map is committed to the ledger,
    extra keys included, so anything in it that cannot be recorded (an object,
    a non-finite number, a non-string key, nesting past 8 levels, a cycle) is
    refused as well, and a refusal is written, not raised. A reading that is
@@ -99,7 +102,8 @@ The record is what a restart is built from.
   `recovered_torn_tail`; a cut in the ledger file is not recorded (EXECUTED
   2026-12-10 at `39e493b`). A whole record missing only its newline is kept.
   Damage anywhere earlier still stops the kernel. For the audit file the error
-  says which record; for the ledger it names only the partition.
+  says which record; for the ledger a broken chain names only the partition,
+  and a line that is not JSON names neither.
 - **Anchor (optional).** Pass `anchor=` an object with `publish` and `latest`
   (see `anchor.py`). The kernel publishes each new head and refuses to start if
   the ledger lacks a head the anchor has seen. That is the only check that
