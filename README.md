@@ -1,6 +1,6 @@
 # DGK
 
-DGK is a prototype governance kernel. It is a single-process Python library
+DGK is a prototype governance kernel (the package calls itself the Distributed Governance Control Engine, in `pyproject.toml`). It is a single-process Python library
 that checks health telemetry and text output for each transaction, decides
 whether to accept it, and writes a record of what happened.
 
@@ -16,7 +16,7 @@ Contents: [Role](#role-within-tack), [What it does](#what-it-does-per-transactio
 - **Authority matrix.** Evaluation (word-list and threshold checks), enforcement of its own accept or refuse decision inside the process, authentication of registered callers by token digest, and evidence generation (ledger plus signed audit). Verification of its own record on restart. It does not define policy beyond its built-in rules.
 - **Does not own.** Distributed agreement (it is one process), production custody, or truth of the text it checks.
 - **Depends on.** The standard library for the kernel; numpy is optional and the kernel never uses it; CNS is optional (see "Optional CNS connection").
-- **Depended on by.** UNKNOWN (not inspected here).
+- **Depended on by.** CNS: `chains/full_chain.py` runs `PerimeterGate` and `HealthGate` at ALPHA, and its `chains.yml` workflow checks out DGK's default branch with no pinned ref (CNS run 48386342936 at `911f4b0`, 2026-12-09, success). experimental: `integrations/dgk_governed.py` wraps `dgk.Kernel`; its CI tests it against DGK pinned at `da256f3` and `4a0ecd2`, and against DGK main in a job allowed to fail (run 48410285628 at `1f81db5`, 2026-12-09, success). Checked 2026-12-10.
 - **Fail behavior.** Closed on refusals it implements (a refusal writes its cause; a health breach writes nothing to the ledger). A reading that is absent is refused (step 2 below). The text check is advisory and blocks nothing. The audit key sits on the same machine as the trail, so tampering is only evident against someone without the key, and a joint cut-back of ledger and audit is undetectable without an anchor, which is not configured by default.
 
 ## What it is for
@@ -38,7 +38,13 @@ you rely on the record for anything.
    cannot change any state.
 2. Validates the five telemetry values (`latency`, `abort_rate`, `reentry_rate`
    (the retry rate), `load_depth`, `determinism_index`). A value that is not a finite, non-negative number is
-   refused. Booleans are refused too. The whole map is committed to the ledger,
+   refused. A numeric string such as `"134.2"` is accepted and converted. The
+   ledger stores the string as sent while the audit trail signs the number, and
+   the restart check reads the stored string the same way intake did, so the two
+   match. Before that fix every start after such a commit refused with a false
+   `LedgerAuditMismatch` (EXECUTED 2026-12-10 at `39e493b`; logs written then now
+   start). A stored value rewritten to a different number is still refused
+   (`tests/test_restart_and_record.py`). Booleans are refused too. The whole map is committed to the ledger,
    extra keys included, so anything in it that cannot be recorded (an object,
    a non-finite number, a non-string key, nesting past 8 levels, a cycle) is
    refused as well, and a refusal is written, not raised. A reading that is
@@ -57,7 +63,8 @@ you rely on the record for anything.
 6. Checks the invariants. The only invariant can never fail (see gaps).
 7. Commits the event to the ledger file.
 8. Checks the text for sycophantic phrasing and first-person identity
-   language, and replaces a short list of jargon words. Findings are recorded.
+   language, replaces a short list of jargon words, and deletes the phrases "I
+   apologize", "I think" and "As an AI". Findings are recorded.
    Nothing is blocked on this step.
 9. Writes one signed, chained JSON line to the audit file.
 
@@ -80,7 +87,9 @@ The record is what a restart is built from.
 - **Regime.** Every audit line that reaches the classifier carries its
   reading, refused ones included, because a refused health breach still moved
   the regime. A new kernel replays them in order, so the regime, the recovery
-  streak and the running statistics come back exactly. A trail written before
+  streak and the running statistics come back exactly, except that a
+  `reconciled_ledger_commit` line (below) carries no reading, so that one reading
+  is not replayed. A trail written before
   this existed has no readings, and its kernel starts in NOMINAL.
 - **Ledger against trail.** On start, each commit the trail signed must be in
   the ledger with the same hash. A ledger that was cut back, or rewritten with
@@ -90,9 +99,12 @@ The record is what a restart is built from.
   `reconciled_ledger_commit`. More than one is refused, because a crash cannot
   produce that.
 - **Half-written last line.** An unfinished last line in the audit file or the
-  ledger file is cut off, and the audit file records the cut as
-  `recovered_torn_tail`. A whole record missing only its newline is kept.
-  Damage anywhere earlier still stops the kernel, and says which record.
+  ledger file is cut off. Only a cut in the audit file is recorded, as
+  `recovered_torn_tail`; a cut in the ledger file is not recorded (EXECUTED
+  2026-12-10 at `39e493b`). A whole record missing only its newline is kept.
+  Damage anywhere earlier still stops the kernel. For the audit file the error
+  says which record; for the ledger a broken chain names only the partition,
+  and a line that is not JSON names neither.
 - **Anchor (optional).** Pass `anchor=` an object with `publish` and `latest`
   (see `anchor.py`). The kernel publishes each new head and refuses to start if
   the ledger lacks a head the anchor has seen. That is the only check that
@@ -155,11 +167,18 @@ reading the code.
 - The name says "distributed." It is one process. Event appends are guarded by
   a lock, and each whole transaction runs under one lock, so concurrent calls
   cannot share a sequence number or both pass the manifest check.
+- The locks are thread locks inside one process. There is no file lock, so two
+  processes must not open the same `log_path`.
+- The ledger and audit files are flushed but never fsynced (only
+  `FileHeadAnchor` fsyncs). After a power loss the newest lines of both can be
+  lost together, which looks like a clean, shorter history.
 
 **Blocking and invariants**
 - The only invariant (a critical state must have a logged escalation) can
-  never fail. The kernel never creates a status change event, and the
-  classifier never returns the top regime.
+  never fail. The kernel never creates a status change event, and the regime
+  never sets the system status. The classifier can return the top regime,
+  `ANOMALOUS_DRIFT` (EXECUTED 2026-12-10 at `39e493b`), but that does not reach
+  the invariant.
 - The text check is advisory. It records findings but blocks nothing.
 
 **Text checks**
@@ -209,6 +228,8 @@ reading the code.
   `65a0508` (Python 3.13): 218 passed, 2 skipped, 1 expected failure without CNS; 267 passed, 1
   expected failure with the `cns` extra (CNS `v4.4.0`, the current pin) and `DGK_REQUIRE_CNS=1`
   (EXECUTED). All 8 CI jobs (test and cns, Python 3.10 to 3.13) were green at that commit (check-runs).
+  Latest CI read: run 48412166579 at `39e493b` (2026-12-09), all 8 jobs green; each test job
+  218 passed, 2 skipped, 1 expected failure, and each cns job 267 passed, 1 expected failure.
 
 ## Running it
 
@@ -222,12 +243,14 @@ python3 -m pytest tests/ -q           # 218 passed, 2 skipped, 1 expected failur
 ```
 
 ```python
+import secrets
+
 from dgk import Kernel
 
 # log_path (or DGK_AUDIT_LOG) is required; the file is created owner-only (0600)
 kernel = Kernel(log_path="audit.log")
-# token: a long random string you generate and keep secret (for example
-# secrets.token_urlsafe(32)). Only its digest is stored.
+# token: a long random string you generate and keep secret. Only its digest is stored.
+token = secrets.token_urlsafe(32)
 # Register each caller once. Nothing can act until a caller is registered.
 kernel.callers.register("ops-east", token, partitions=["region-us-east"])
 
@@ -246,13 +269,16 @@ result = kernel.process_transaction(
 )
 # -> transaction_status COMMITTED, a block hash, a ledger sequence number,
 #    and scrubbed text "We are using complete models."
+kernel.close()
 ```
+
+`Kernel` also takes `callers` (a `CallerRegistry`), `key_path`, `anchor` (any object with `publish` and `latest`, such as `FileHeadAnchor`) and `refusal_budget` (a `RefusalBudget`). The other building blocks the package exports (`AuditLog`, `EventStore`, `sign_record`, `verify_record`, `RuleRegistry`, `TextChecker`, `RegimeTracker` and more) are listed in `__all__` in `dgk/__init__.py`.
 
 ## Files and formats
 
 Checked 2026-12-09 by running a commit and a refusal in a throwaway directory. One `log_path` gives three files, all created owner-only (0600):
 
-- `<log_path>`: the audit trail, one JSON line per record, with `prev_signature`, `signature`, `signature_algorithm` (`hmac-sha256`) and `key_id`. A commit line also holds `caller_id`, `partition_id`, `stream_sequence_index`, `blockchain_hash_head`, `operational_regime`, `boundary_pass`, `boundary_faults`, `linguistic_anomalies`, `telemetry_reading` and `timestamp`. A refusal line holds `event` (`refused`), `cause` and `reason` instead.
+- `<log_path>`: the audit trail, one JSON line per record, with `prev_signature`, `signature`, `signature_algorithm` (`hmac-sha256`) and `key_id`. A commit line also holds `caller_id`, `partition_id`, `stream_sequence_index`, `blockchain_hash_head`, `operational_regime`, `boundary_pass`, `boundary_faults`, `linguistic_anomalies`, `telemetry_reading` and `timestamp`. A refusal line holds `event` (`refused`), `caller_id`, `partition_id`, `timestamp`, `cause` and `reason` instead, plus `telemetry_reading` when a reading was classified.
 - `<log_path>.ledger`: the hash-chained event file, one JSON line per event (`sequence_no`, `entity_id`, `actor_id`, `event_type`, `delta`, `hash`, and others). The `delta` is the telemetry map as committed.
 - `<log_path>.key`: the audit signing key, created on first use. Pass `key_path=` to keep it elsewhere.
 
@@ -273,6 +299,7 @@ Settings: `DGK_AUDIT_LOG` sets the log path when `log_path=` is not passed; one 
 - `budget.py`: the cap on refusals from callers who failed the identity check
 - `anchor.py`: the optional external anchor for ledger heads
 - `kernel.py`: wires the pieces into one transaction
+- `cns_connector.py`: the optional CNS gates (`PerimeterGate`, `HealthGate`)
 
 ## Known open items
 

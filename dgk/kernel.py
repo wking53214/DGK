@@ -59,6 +59,21 @@ def _clip(value: Any) -> str:
     return f"{text[:MAX_RECORDED_TEXT]}...[{len(text)} chars, sha256 {digest}]"
 
 
+def _same_reading(stored, signed) -> bool:
+    """True when the ledger's raw value is the reading the trail signed.
+
+    Intake accepts a numeric string such as "134.2" and signs float("134.2"), while the ledger keeps the caller's
+    map as sent. Comparing the raw string with the float would report a rewrite that never happened and stop every
+    later start, so the stored value is read the way intake read it. A value intake would have refused is a mismatch.
+    """
+    if isinstance(stored, bool):
+        return False
+    try:
+        return float(stored) == signed
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
 class Kernel:
     """Combines the rule checks, the ledger, and the stability tracker in one place."""
 
@@ -190,7 +205,7 @@ class Kernel:
             return
         stored = self.ledger_store.get_events_since(partition, sequence - 1)[0].delta
         for name, signed in reading.items():
-            if name in stored and stored[name] != signed:
+            if name in stored and not _same_reading(stored[name], signed):
                 raise LedgerAuditMismatch(
                     f"ledger commit {sequence} of partition {_clip(partition)!r} holds a different "
                     f"{name} than the audit trail signed; the ledger was rewritten"

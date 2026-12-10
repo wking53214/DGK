@@ -449,3 +449,54 @@ def test_a_field_added_to_a_signed_audit_line_is_refused_on_restart(tmp_path):
     open(path, "w").write("\n".join(lines) + "\n")
     with pytest.raises(ValueError, match="signature invalid"):
         make(path)
+
+
+# ---- A numeric string is read the same way on restart --------------------------
+
+
+@pytest.mark.parametrize("value", ["134.2", " 134.2 ", "134"])
+def test_a_committed_numeric_string_reading_does_not_stop_a_restart(tmp_path, value):
+    path = tmp_path / "a.log"
+    k = make(path)
+    result = run(k, telemetry=dict(OK, latency=value))
+    assert result["transaction_status"] == "COMMITTED"
+    k.close()
+    make(path).close()  # used to raise LedgerAuditMismatch: "the ledger was rewritten"
+
+
+def test_a_numeric_string_rewritten_to_another_value_is_still_detected(tmp_path):
+    path = tmp_path / "a.log"
+    k = make(path)
+    run(k, telemetry=dict(OK, latency="134.2"))
+    k.close()
+    ledger = str(path) + ".ledger"
+    rewritten = EventStore()
+    rows = [json.loads(l) for l in open(ledger).read().splitlines()]
+    for row in rows:
+        rewritten.append_event(
+            row["entity_id"], row["event_type"],
+            dict(row["delta"], latency="1.0"),
+            Provenance(row["actor_id"], row["policy_id"], row["justification"]),
+        )
+    forged = []
+    for row, event in zip(rows, rewritten.get_events_since("p", 0)):
+        row = dict(row, delta=event.delta, event_id=event.event_id,
+                   hash=rewritten.hash_at("p", event.sequence_no))
+        forged.append(json.dumps(row, sort_keys=True))
+    open(ledger, "w").write("\n".join(forged) + "\n")
+    with pytest.raises(LedgerAuditMismatch):
+        make(path)
+
+
+def test_the_restart_comparison_reads_a_stored_value_as_intake_did():
+    # The rewrite case above is caught by the signed hash head before this comparison runs, so check it directly.
+    from dgk.kernel import _same_reading
+    assert _same_reading("134.2", 134.2)
+    assert _same_reading(" 134.2 ", 134.2)
+    assert _same_reading(134, 134.0)
+    assert not _same_reading("1.0", 134.2)
+    assert not _same_reading(134.2 + 0.0000004, 134.2)  # past the legacy hash's rounding
+    assert not _same_reading(True, 1.0)
+    assert not _same_reading(None, 0.0)
+    assert not _same_reading("nan", 134.2)
+    assert not _same_reading([134.2], 134.2)
