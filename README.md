@@ -38,12 +38,13 @@ you rely on the record for anything.
    cannot change any state.
 2. Validates the five telemetry values (`latency`, `abort_rate`, `reentry_rate`
    (the retry rate), `load_depth`, `determinism_index`). A value that is not a finite, non-negative number is
-   refused. A numeric string such as `"134.2"` is accepted and converted, but if
-   that transaction commits, the ledger stores the string while the audit trail
-   signs the number, so every later start refuses with `LedgerAuditMismatch`,
-   whose message wrongly says the ledger was rewritten (EXECUTED 2026-12-10 at
-   `39e493b`). A refused transaction writes nothing to the ledger, so it is not
-   affected. Booleans are refused too. The whole map is committed to the ledger,
+   refused. A numeric string such as `"134.2"` is accepted and converted. The
+   ledger stores the string as sent while the audit trail signs the number, and
+   the restart check reads the stored string the same way intake did, so the two
+   match. Before that fix every start after such a commit refused with a false
+   `LedgerAuditMismatch` (EXECUTED 2026-12-10 at `39e493b`; logs written then now
+   start). A stored value rewritten to a different number is still refused
+   (`tests/test_restart_and_record.py`). Booleans are refused too. The whole map is committed to the ledger,
    extra keys included, so anything in it that cannot be recorded (an object,
    a non-finite number, a non-string key, nesting past 8 levels, a cycle) is
    refused as well, and a refusal is written, not raised. A reading that is
