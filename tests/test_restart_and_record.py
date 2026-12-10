@@ -486,3 +486,17 @@ def test_a_numeric_string_rewritten_to_another_value_is_still_detected(tmp_path)
     open(ledger, "w").write("\n".join(forged) + "\n")
     with pytest.raises(LedgerAuditMismatch):
         make(path)
+
+
+def test_the_restart_comparison_reads_a_stored_value_as_intake_did():
+    # The rewrite case above is caught by the signed hash head before this comparison runs, so check it directly.
+    from dgk.kernel import _same_reading
+    assert _same_reading("134.2", 134.2)
+    assert _same_reading(" 134.2 ", 134.2)
+    assert _same_reading(134, 134.0)
+    assert not _same_reading("1.0", 134.2)
+    assert not _same_reading(134.2 + 0.0000004, 134.2)  # past the legacy hash's rounding
+    assert not _same_reading(True, 1.0)
+    assert not _same_reading(None, 0.0)
+    assert not _same_reading("nan", 134.2)
+    assert not _same_reading([134.2], 134.2)
