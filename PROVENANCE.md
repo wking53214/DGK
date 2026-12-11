@@ -56,9 +56,11 @@ The sibling `SAGE-K` reconstruction carries a docstring advertising "Echo State
 Network reservoirs" and "Lyapunov Stability Engines", and its README records
 that neither exists anywhere in that code.
 
-They exist here. `stability.py` contains a real `EchoStateReservoir` with
+They exist here. `stability.py` contains a real `Reservoir` (named
+`EchoStateReservoir` until a later rename) with
 recurrent and input weight matrices and a pseudo-inverse readout, and a real
-`calculate_lyapunov_state_energy` building a weighted quadratic form over
+`calculate_deviation_score` (named `calculate_lyapunov_state_energy` until the
+same rename) building a weighted quadratic form over
 z-scored telemetry. The naming in SAGE-K was not invented — it was inherited
 from a sibling kernel that genuinely implemented it.
 
