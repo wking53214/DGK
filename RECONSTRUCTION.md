@@ -116,7 +116,8 @@ The flat module was split into eight modules along its own section banners, with
 no logic moved between them: `taxonomy`, `serialization`, `audit`, `ledger`,
 `linguistics`, `stability`, `interceptors`, `kernel`.
 
-`numpy` was a hard top-level import but is used only by `EchoStateReservoir`. It
+`numpy` was a hard top-level import but is used only by `EchoStateReservoir`
+(since renamed `Reservoir`, in `dgk/stability.py`). It
 is now an optional extra (`pip install "dgk[reservoir]"`); the rest of the
 kernel is standard library only.
 
@@ -134,8 +135,9 @@ Two characteristics are pinned by tests as observed rather than endorsed:
 
 ## Verification
 
-- 43 tests pass, including regressions for all three logic defects and five
-  that pin the audit log's location and permissions.
+- 43 tests passed at the rebuild (the suite has grown since), including
+  regressions for all three logic defects and five that pin the audit log's
+  location and permissions.
 - The demo runs end to end: a transaction commits with a hash-chained ledger
   entry, a forbidden one is rejected with nothing written to the ledger or the
   audit log, and the log replays.
