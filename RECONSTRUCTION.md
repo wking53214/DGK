@@ -135,9 +135,10 @@ Two characteristics are pinned by tests as observed rather than endorsed:
 
 ## Verification
 
-- 43 tests passed at the rebuild (the suite has grown since), including
-  regressions for all three logic defects and five that pin the audit log's
-  location and permissions.
+- 43 tests passed when this count was recorded on 2026-10-01 (the rebuild
+  itself had 38; the suite has grown since), including regressions for all
+  three logic defects and five that pin the audit log's location and
+  permissions.
 - The demo runs end to end: a transaction commits with a hash-chained ledger
   entry, a forbidden one is rejected with nothing written to the ledger or the
   audit log, and the log replays.
