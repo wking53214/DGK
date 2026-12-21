@@ -125,6 +125,24 @@ def calculate_deviation_score(
     )
 
 
+def _require_finite_numbers(payload: TelemetryReading) -> None:
+    """Raise ValueError for a reading that is not a finite number (a bool is not a number)."""
+    for name in (
+        "latency",
+        "abort_rate",
+        "reentry_rate",
+        "load_depth",
+        "determinism_index",
+    ):
+        value = getattr(payload, name)
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+        ):
+            raise ValueError(f"telemetry {name} is not a finite number: {value!r}")
+
+
 class RegimeClassifier:
     """Resolves operational severity buckets using control theory equations."""
 
@@ -134,6 +152,10 @@ class RegimeClassifier:
     def resolve_payload_regime(
         self, payload: TelemetryReading
     ) -> Tuple[Regime, float, float]:
+        # Refused before the running statistics see it: one NaN would corrupt them for every
+        # later reading, so a real surge would read NOMINAL. The kernel validates at intake;
+        # this covers a direct caller of the exported classifier.
+        _require_finite_numbers(payload)
         stats = self.analytics_orchestrator.register_payload(payload)
         ceilings = TelemetryLimits()
         computed_entropy = calculate_entropy(payload, ceilings)
