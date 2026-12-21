@@ -107,3 +107,51 @@ def test_health_limit_check_fails_closed_on_non_finite_even_if_called_directly()
         reading = TelemetryReading(**{**CALM, field: math.nan})
         ok, faults = HealthLimitCheck().verify_bounds(reading)
         assert not ok and faults, field
+
+
+# The exported classifier is reachable without the kernel's intake check, so it refuses a
+# reading that is not a finite number itself, rather than let one NaN corrupt its running
+# statistics for every later reading.
+
+def _reading(**over):
+    from dgk import TelemetryReading
+
+    return TelemetryReading(**{**CALM, **over})
+
+
+@pytest.mark.parametrize("field", FIELDS)
+@pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf, None, "100", True], ids=repr)
+def test_the_exported_classifier_refuses_a_bad_reading(field, value):
+    from dgk import RegimeClassifier
+
+    with pytest.raises(ValueError, match=field):
+        RegimeClassifier().resolve_payload_regime(_reading(**{field: value}))
+
+
+def test_one_nan_does_not_poison_the_exported_classifier():
+    from dgk import Regime, RegimeClassifier
+
+    classifier = RegimeClassifier()
+    for _ in range(5):
+        classifier.resolve_payload_regime(_reading())
+    with pytest.raises(ValueError):
+        classifier.resolve_payload_regime(_reading(latency=math.nan))
+    regime, _, energy = classifier.resolve_payload_regime(_reading(latency=900.0))
+    assert regime is Regime.TRANSIENT_SURGE
+    assert math.isfinite(energy)
+
+
+def test_the_exported_tracker_refuses_a_nan_through_its_classifier():
+    from dgk import RegimeTracker
+
+    with pytest.raises(ValueError, match="latency"):
+        RegimeTracker().process_telemetry_step(_reading(latency=math.nan))
+
+
+def test_the_kernel_path_is_unchanged(kernel):
+    result = run(kernel, {**CALM, "latency": math.nan})
+    assert result["transaction_status"] == "REJECTED"
+    refusals = [r for r in records(kernel) if r.get("event") == "refused"]
+    assert [r["cause"] for r in refusals] == ["TELEMETRY_INVALID"]
+    assert "telemetry latency is not a finite non-negative number" in refusals[0]["reason"]
+    assert run(kernel, CALM)["transaction_status"] == "COMMITTED"
