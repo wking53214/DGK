@@ -226,7 +226,7 @@ reading the code.
   count, and the older "201 tests" figure was out of date. CI is set to run the tests and
   the demo on Python 3.10 to 3.13; its results were not read on 2026-11-18. Checked 2026-12-09 at
   `65a0508` (Python 3.13): 218 passed, 2 skipped, 1 expected failure without CNS; 267 passed, 1
-  expected failure with the `cns` extra (CNS `v4.4.0`, the current pin) and `DGK_REQUIRE_CNS=1`
+  expected failure with the `cns` extra (CNS `v4.4.0`, the pin then) and `DGK_REQUIRE_CNS=1`
   (EXECUTED). All 8 CI jobs (test and cns, Python 3.10 to 3.13) were green at that commit (check-runs).
   Latest CI read: run 48412166579 at `39e493b` (2026-12-09), all 8 jobs green; each test job
   218 passed, 2 skipped, 1 expected failure, and each cns job 267 passed, 1 expected failure.
@@ -284,7 +284,7 @@ Checked 2026-12-09 by running a commit and a refusal in a throwaway directory. O
 
 A committed transaction returns `transaction_status` `COMMITTED`, `scrubbed_text`, `compliance_anomalies`, `stability_profile`, `ledger_sequence` and `block_hash`. A refusal returns `transaction_status` `REJECTED`, `exception_details` and `refusal_cause` (for example `TELEMETRY_INVALID` for an empty map).
 
-Settings: `DGK_AUDIT_LOG` sets the log path when `log_path=` is not passed; one of the two is required. `DGK_REQUIRE_CNS=1` is read by the tests only, to fail instead of skip the CNS tests. The optional `cns` extra pins CNS `v4.4.0` (`pyproject.toml`). Count the tests with the summary line of `python3 -m pytest tests/ -q`, not from a stored number.
+Settings: `DGK_AUDIT_LOG` sets the log path when `log_path=` is not passed; one of the two is required. `DGK_REQUIRE_CNS=1` is read by the tests only, to fail instead of skip the CNS tests. The optional `cns` extra pins CNS `v4.5.1` (`pyproject.toml`). Count the tests with the summary line of `python3 -m pytest tests/ -q`, not from a stored number.
 
 ## Modules
 
