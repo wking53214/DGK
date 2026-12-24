@@ -75,8 +75,12 @@ de-escalation branch required `self.current_regime == OperationalRegime.NOMINAL`
 severity cannot exist when that test is true. The branch was unreachable.
 
 A system that spiked once stayed in the worse regime for the life of the
-process. Since the regime gates downstream behaviour and every change is a
-ledger event, this is the most consequential defect in the file.
+process, so every later audit record and returned result would have named the
+wrong regime. In this package the regime is only reported: the kernel writes it
+to the audit trail and returns it to the caller, but blocks nothing on it and
+writes no ledger event when it changes. (Corrected 2026-12-23: this paragraph
+used to say the regime gates downstream behaviour and every change is a ledger
+event.)
 
 Replaced with actual hysteresis, which is what the class name and docstring
 describe: escalate on the first bad reading, recover only after a configurable
