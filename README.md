@@ -284,7 +284,7 @@ Checked 2026-12-09 by running a commit and a refusal in a throwaway directory. O
 
 A committed transaction returns `transaction_status` `COMMITTED`, `scrubbed_text`, `compliance_anomalies`, `stability_profile`, `ledger_sequence` and `block_hash`. A refusal returns `transaction_status` `REJECTED`, `exception_details` and `refusal_cause` (for example `TELEMETRY_INVALID` for an empty map).
 
-Settings: `DGK_AUDIT_LOG` sets the log path when `log_path=` is not passed; one of the two is required. `DGK_REQUIRE_CNS=1` is read by the tests only, to fail instead of skip the CNS tests. The optional `cns` extra pins CNS `v4.5.1` (`pyproject.toml`). Count the tests with the summary line of `python3 -m pytest tests/ -q`, not from a stored number.
+Settings: `DGK_AUDIT_LOG` sets the log path when `log_path=` is not passed; one of the two is required. `DGK_REQUIRE_CNS=1` is read by the tests only, to fail instead of skip the CNS tests. The optional `cns` extra pins CNS `v5.0.0` (`pyproject.toml`). Count the tests with the summary line of `python3 -m pytest tests/ -q`, not from a stored number.
 
 ## Modules
 
