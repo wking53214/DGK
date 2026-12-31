@@ -17,9 +17,9 @@ these stages, and any of the first four can stop it:
   3. Health limits on the telemetry are checked              (interceptors.py)
   4. The proposed state transition is checked against a validation manifest of
      invariants before anything is committed                       (ledger.py)
-  5. The event is appended to a partitioned, hash-chained store and the
+  5. Text is checked for compliance and normalized            (linguistics.py)
+  6. The event is appended to a partitioned, hash-chained store and the
      projected state is rebuilt from it                            (ledger.py)
-  6. Text is checked for compliance and normalized            (linguistics.py)
 
 Then the whole outcome is written to a signed audit log, after the commit (audit.py)
 

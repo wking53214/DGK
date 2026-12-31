@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import json
 import math
 import os
 import threading
@@ -310,8 +311,8 @@ class Kernel:
             )
 
         """Steps: read telemetry and classify the regime, screen the text at the
-        perimeter, verify the transition against the manifest, commit to the
-        ledger, check and normalize the text, then write the audit record.
+        perimeter, verify the transition against the manifest, check and
+        normalize the text, commit to the ledger, then write the audit record.
         """
         # Validated before it reaches the classifier: one NaN would corrupt the running
         # statistics for the life of the process, and an infinity would raise out of the call
@@ -320,6 +321,13 @@ class Kernel:
             telemetry = self._read_telemetry(telemetry_map)
         except TelemetryError as exc:
             return self._refuse(partition_id, caller_id, str(exc), "TELEMETRY_INVALID")
+        if not isinstance(text_payload, str):
+            return self._refuse(
+                partition_id,
+                caller_id,
+                f"text payload is a {type(text_payload).__name__}, not a string",
+                "TEXT_INVALID",
+            )
         stability_metrics = self.hysteresis_chassis.process_telemetry_step(telemetry)
         boundary_pass, boundary_faults = self.boundary_barrier.verify_bounds(telemetry)
 
@@ -361,14 +369,16 @@ class Kernel:
                 reading=telemetry,
             )
 
-        committed_block, blockchain_head_hash = self.ledger_store.append_event(
-            partition_id, "telemetry_update", telemetry_map, provenance_block
-        )
-
+        # Before the commit: nothing that can fail on the input may come between
+        # the ledger write and the audit line that accounts for it.
         linguistic_anomalies = self.linguistic_compliance_engine.validate_text_stream(
             text_payload
         )
         scrubbed_text_output = self.text_normalizer.normalize(text_payload)
+
+        committed_block, blockchain_head_hash = self.ledger_store.append_event(
+            partition_id, "telemetry_update", telemetry_map, provenance_block
+        )
 
         self.audit_logger.append_record(
             {
@@ -470,6 +480,12 @@ class Kernel:
             values[name] = value
         # The five readings are sound; the rest of the map is committed too.
         Kernel._check_recordable(telemetry_map)
+        try:
+            # The ledger writes JSON, which cannot hold every plain value: a number
+            # thousands of digits long, or a mapping that is not a dict.
+            json.dumps(telemetry_map)
+        except (TypeError, ValueError):
+            raise TelemetryError("telemetry cannot be written as JSON") from None
         return TelemetryReading(**values)
 
     def _check_perimeter(self, text_payload: str):
