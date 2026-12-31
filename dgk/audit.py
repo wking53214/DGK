@@ -75,6 +75,9 @@ class AuditLog:
         self._key = load_or_create_key(key_path or storage_path + ".key")
         self._key_id = key_id_for(self._key)
         self._last_signature = _GENESIS
+        # Set when a write fails. Part of the line may be in the file, so another
+        # line after it would damage the trail for good.
+        self.failed = False
         # A crash can leave half a line at the end. That is not tampering and
         # not a record, so it is cut off and the cut is itself recorded.
         self.recovered_bytes = self._repair_torn_tail()
@@ -147,6 +150,8 @@ class AuditLog:
         return previous
 
     def append_record(self, record: Dict[str, Any]) -> None:
+        if self.failed:
+            raise OSError("an earlier audit write failed; reopen the log to continue")
         entry = {
             **record,
             "prev_signature": self._last_signature,
@@ -154,7 +159,12 @@ class AuditLog:
             "key_id": self._key_id,
         }
         entry["signature"] = sign_record(entry, self._key, keep_private=True)
-        self.file_descriptor.write(to_canonical_json(entry) + "\n")
+        line = to_canonical_json(entry) + "\n"
+        try:
+            self.file_descriptor.write(line)
+        except BaseException:
+            self.failed = True
+            raise
         self._last_signature = entry["signature"]
 
     def close_stream(self) -> None:

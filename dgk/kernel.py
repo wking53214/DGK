@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import json
 import math
 import os
 import threading
 import time
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Dict, Iterable, Mapping, Optional, Set, Tuple
 
 from .anchor import AnchorMismatch, HeadAnchor
 from .audit import AuditLog
@@ -39,6 +40,10 @@ class TelemetryError(ValueError):
 
 class LedgerAuditMismatch(ValueError):
     """The ledger does not agree with the signed audit trail."""
+
+
+class RecordIncomplete(RuntimeError):
+    """A write to the ledger or the audit trail failed partway, so nothing more is accepted until a restart."""
 
 
 #: Longest caller, partition or reason text copied into a refusal record. Longer
@@ -84,6 +89,7 @@ class Kernel:
         key_path: Optional[str] = None,
         anchor: Optional[HeadAnchor] = None,
         refusal_budget: Optional[RefusalBudget] = None,
+        acknowledge_unrecorded: Iterable[Tuple[str, int]] = (),
     ) -> None:
         # No shared default: the old /tmp/gov4_central_ssot.log was readable
         # and pre-creatable by any local user. The caller (or DGK_AUDIT_LOG)
@@ -105,6 +111,8 @@ class Kernel:
         # One transaction at a time: the manifest check and the commit must
         # see the same state, or two requests could both pass the check.
         self._transaction_lock = threading.Lock()
+        # True from the start of a commit until its audit line is written.
+        self._commit_open = False
 
         self.interceptor_registry = RuleRegistry()
         self.interceptor_registry.register(ForbiddenWordRule())
@@ -121,6 +129,9 @@ class Kernel:
         # Refusals from callers who failed the identity check are capped.
         self._identity_budget = refusal_budget or RefusalBudget()
         self.anchor = anchor
+        # (partition, sequence) of commits with no audit line that a person has
+        # reviewed. Each is written to the trail as acknowledged, once.
+        self._acknowledged = {(p, n) for p, n in acknowledge_unrecorded}
         try:
             self._restore_from_record()
         except Exception:
@@ -153,9 +164,10 @@ class Kernel:
         Catches a ledger that was rewritten or cut back while the trail still
         remembers the commits. A commit that reached the ledger just before a
         crash, with no audit line yet, is written to the trail now. More than
-        one is not a crash, so it is refused.
+        one, or one with later commits after it, is not a crash, so it is
+        refused unless the operator named it in ``acknowledge_unrecorded``.
         """
-        audited: Dict[str, int] = {}
+        audited: Set[Tuple[str, int]] = set()
         for record in records:
             partition = record.get("partition_id")
             sequence = record.get("stream_sequence_index")
@@ -169,25 +181,34 @@ class Kernel:
                     "was cut back or rewritten"
                 )
             self._check_reading_matches(partition, sequence, record.get("telemetry_reading"))
-            audited[partition] = max(sequence, audited.get(partition, 0))
+            audited.add((partition, sequence))
         missing = [
             (partition, sequence)
             for partition in self.ledger_store.partitions()
-            for sequence in range(
-                audited.get(partition, 0) + 1,
-                self.ledger_store.event_count(partition) + 1,
-            )
+            for sequence in range(1, self.ledger_store.event_count(partition) + 1)
+            if (partition, sequence) not in audited
         ]
-        if len(missing) > 1:
+        unexplained = [commit for commit in missing if commit not in self._acknowledged]
+        if len(unexplained) > 1 or any(
+            sequence != self.ledger_store.event_count(partition)
+            for partition, sequence in unexplained
+        ):
+            named = ", ".join(f"{_clip(p)!r} {n}" for p, n in unexplained[:5])
             raise LedgerAuditMismatch(
-                f"{len(missing)} ledger events have no audit record; at most "
-                "one can be the commit a crash interrupted"
+                f"{len(unexplained)} ledger events have no audit record ({named}"
+                f"{', ...' if len(unexplained) > 5 else ''}); at most one, the newest of "
+                "its partition, can be the commit a crash interrupted. Once reviewed, "
+                "name them in acknowledge_unrecorded= to put them on record"
             )
         for partition, sequence in missing:
             event = self.ledger_store.get_events_since(partition, sequence - 1)[0]
             self.audit_logger.append_record(
                 {
-                    "event": "reconciled_ledger_commit",
+                    "event": (
+                        "acknowledged_unrecorded_commit"
+                        if (partition, sequence) in self._acknowledged
+                        else "reconciled_ledger_commit"
+                    ),
                     "partition_id": partition,
                     "caller_id": event.provenance.actor_id,
                     "timestamp": time.time(),
@@ -223,7 +244,8 @@ class Kernel:
 
     def close(self) -> None:
         """Write any pending refusal summary and close the files."""
-        self._write_suppressed_summary(self._identity_budget.take_all())
+        if not self.audit_logger.failed:
+            self._write_suppressed_summary(self._identity_budget.take_all())
         self.audit_logger.close_stream()
         self.ledger_store.close()
 
@@ -246,8 +268,17 @@ class Kernel:
         caller_id: str,
         caller_token: str,
     ) -> Dict[str, Any]:
-        """Run one transaction through every gate, one at a time."""
+        """Run one transaction through every gate, one at a time.
+
+        Raises RecordIncomplete once a write has failed partway. Going on would
+        bury a commit that has no audit line under later ones; a restart checks
+        both files and accounts for it.
+        """
         with self._transaction_lock:
+            if self._commit_open or self.audit_logger.failed:
+                raise RecordIncomplete(
+                    "a ledger or audit write failed; restart the kernel to check the record"
+                )
             return self._run_transaction(
                 partition_id, telemetry_map, text_payload, caller_id, caller_token
             )
@@ -310,8 +341,8 @@ class Kernel:
             )
 
         """Steps: read telemetry and classify the regime, screen the text at the
-        perimeter, verify the transition against the manifest, commit to the
-        ledger, check and normalize the text, then write the audit record.
+        perimeter, verify the transition against the manifest, check and
+        normalize the text, commit to the ledger, then write the audit record.
         """
         # Validated before it reaches the classifier: one NaN would corrupt the running
         # statistics for the life of the process, and an infinity would raise out of the call
@@ -320,6 +351,13 @@ class Kernel:
             telemetry = self._read_telemetry(telemetry_map)
         except TelemetryError as exc:
             return self._refuse(partition_id, caller_id, str(exc), "TELEMETRY_INVALID")
+        if not isinstance(text_payload, str):
+            return self._refuse(
+                partition_id,
+                caller_id,
+                f"text payload is a {type(text_payload).__name__}, not a string",
+                "TEXT_INVALID",
+            )
         stability_metrics = self.hysteresis_chassis.process_telemetry_step(telemetry)
         boundary_pass, boundary_faults = self.boundary_barrier.verify_bounds(telemetry)
 
@@ -361,14 +399,17 @@ class Kernel:
                 reading=telemetry,
             )
 
-        committed_block, blockchain_head_hash = self.ledger_store.append_event(
-            partition_id, "telemetry_update", telemetry_map, provenance_block
-        )
-
+        # Before the commit: nothing that can fail on the input may come between
+        # the ledger write and the audit line that accounts for it.
         linguistic_anomalies = self.linguistic_compliance_engine.validate_text_stream(
             text_payload
         )
         scrubbed_text_output = self.text_normalizer.normalize(text_payload)
+
+        self._commit_open = True  # stays set if either write below fails
+        committed_block, blockchain_head_hash = self.ledger_store.append_event(
+            partition_id, "telemetry_update", telemetry_map, provenance_block
+        )
 
         self.audit_logger.append_record(
             {
@@ -384,6 +425,7 @@ class Kernel:
                 "telemetry_reading": dataclasses.asdict(telemetry),
             }
         )
+        self._commit_open = False
 
         result = {
             "transaction_status": "COMMITTED",
@@ -470,6 +512,12 @@ class Kernel:
             values[name] = value
         # The five readings are sound; the rest of the map is committed too.
         Kernel._check_recordable(telemetry_map)
+        try:
+            # The ledger writes JSON, which cannot hold every plain value: a number
+            # thousands of digits long, or a mapping that is not a dict.
+            json.dumps(telemetry_map)
+        except (TypeError, ValueError):
+            raise TelemetryError("telemetry cannot be written as JSON") from None
         return TelemetryReading(**values)
 
     def _check_perimeter(self, text_payload: str):
