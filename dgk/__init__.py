@@ -88,7 +88,7 @@ from .interceptors import (
 from .identity import CallerRegistry
 from .anchor import AnchorMismatch, FileHeadAnchor, HeadAnchor
 from .budget import RefusalBudget
-from .kernel import Kernel, LedgerAuditMismatch, TelemetryError
+from .kernel import Kernel, LedgerAuditMismatch, RecordIncomplete, TelemetryError
 
 __all__ = [
     "SYSTEM_NAME",
@@ -137,6 +137,7 @@ __all__ = [
     "HealthLimitCheck",
     "Kernel",
     "LedgerAuditMismatch",
+    "RecordIncomplete",
     "TelemetryError",
     "AnchorMismatch",
     "FileHeadAnchor",

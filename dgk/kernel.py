@@ -42,6 +42,10 @@ class LedgerAuditMismatch(ValueError):
     """The ledger does not agree with the signed audit trail."""
 
 
+class RecordIncomplete(RuntimeError):
+    """A write to the ledger or the audit trail failed partway, so nothing more is accepted until a restart."""
+
+
 #: Longest caller, partition or reason text copied into a refusal record. Longer
 #: text is cut and replaced by its length and a digest, so a caller who has
 #: proved nothing cannot choose how large a signed record is.
@@ -106,6 +110,8 @@ class Kernel:
         # One transaction at a time: the manifest check and the commit must
         # see the same state, or two requests could both pass the check.
         self._transaction_lock = threading.Lock()
+        # True from the start of a commit until its audit line is written.
+        self._commit_open = False
 
         self.interceptor_registry = RuleRegistry()
         self.interceptor_registry.register(ForbiddenWordRule())
@@ -224,7 +230,8 @@ class Kernel:
 
     def close(self) -> None:
         """Write any pending refusal summary and close the files."""
-        self._write_suppressed_summary(self._identity_budget.take_all())
+        if not self.audit_logger.failed:
+            self._write_suppressed_summary(self._identity_budget.take_all())
         self.audit_logger.close_stream()
         self.ledger_store.close()
 
@@ -247,8 +254,17 @@ class Kernel:
         caller_id: str,
         caller_token: str,
     ) -> Dict[str, Any]:
-        """Run one transaction through every gate, one at a time."""
+        """Run one transaction through every gate, one at a time.
+
+        Raises RecordIncomplete once a write has failed partway. Going on would
+        bury a commit that has no audit line under later ones; a restart checks
+        both files and accounts for it.
+        """
         with self._transaction_lock:
+            if self._commit_open or self.audit_logger.failed:
+                raise RecordIncomplete(
+                    "a ledger or audit write failed; restart the kernel to check the record"
+                )
             return self._run_transaction(
                 partition_id, telemetry_map, text_payload, caller_id, caller_token
             )
@@ -376,6 +392,7 @@ class Kernel:
         )
         scrubbed_text_output = self.text_normalizer.normalize(text_payload)
 
+        self._commit_open = True  # stays set if either write below fails
         committed_block, blockchain_head_hash = self.ledger_store.append_event(
             partition_id, "telemetry_update", telemetry_map, provenance_block
         )
@@ -394,6 +411,7 @@ class Kernel:
                 "telemetry_reading": dataclasses.asdict(telemetry),
             }
         )
+        self._commit_open = False
 
         result = {
             "transaction_status": "COMMITTED",

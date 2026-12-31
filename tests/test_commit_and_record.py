@@ -4,7 +4,7 @@ from types import MappingProxyType
 
 import pytest
 
-from dgk import Kernel
+from dgk import Kernel, RecordIncomplete
 
 CALLER = "ops"
 TOKEN = "ops-token-" + "z" * 40
@@ -105,4 +105,83 @@ def test_a_text_check_that_fails_leaves_no_commit_behind(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError):
         run(k)
     assert k.ledger_store.event_count("p") == 0
+    k.close()
+
+
+# ---- A write that fails partway stops the kernel until a restart -------------
+
+
+class FailingFile:
+    """Stands in for a full disk: writes the first `keep` characters, then fails. Everything else is the real file."""
+
+    def __init__(self, real, keep):
+        self._real, self._keep = real, keep
+
+    def write(self, text):
+        self._real.write(text[: self._keep])
+        self._real.flush()
+        raise OSError("No space left on device")
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+@pytest.mark.parametrize("keep", [0, 20, None])
+def test_a_commit_whose_audit_line_fails_is_accounted_for_at_the_next_start(tmp_path, keep):
+    path = tmp_path / "a.log"
+    k = make(path)
+    run(k)
+    k.audit_logger.file_descriptor = FailingFile(k.audit_logger.file_descriptor, keep)
+    with pytest.raises(OSError):
+        run(k)
+    assert k.ledger_store.event_count("p") == 2
+    for partition in ("p", "q"):  # one lock, one trail: no partition may go on
+        with pytest.raises(RecordIncomplete):
+            run(k, partition=partition)
+    assert k.ledger_store.event_count("p") == 2 and k.ledger_store.event_count("q") == 0
+    k.close()
+    again = make(path)
+    assert recorded(again) == [1, 2]
+    assert run(again)["ledger_sequence"] == 3
+    again.close()
+    make(path).close()
+
+
+@pytest.mark.parametrize("keep, survives", [(0, 1), (20, 1), (None, 2)])
+def test_a_ledger_line_that_fails_does_not_fork_the_chain(tmp_path, keep, survives):
+    """The file may hold a commit that memory does not. Going on would reuse its sequence number."""
+    path = tmp_path / "a.log"
+    k = make(path)
+    run(k)
+    k.ledger_store._file = FailingFile(k.ledger_store._file, keep)
+    with pytest.raises(OSError):
+        run(k)
+    with pytest.raises(RecordIncomplete):
+        run(k)
+    k.close()
+    again = make(path)
+    assert again.ledger_store.event_count("p") == survives
+    assert recorded(again) == list(range(1, survives + 1))
+    again.close()
+
+
+def test_a_refusal_line_that_fails_does_not_damage_the_trail(tmp_path):
+    path = tmp_path / "a.log"
+    k = make(path)
+    run(k)
+    k.audit_logger.file_descriptor = FailingFile(k.audit_logger.file_descriptor, 20)
+    with pytest.raises(OSError):
+        run(k, text="forbidden")
+    with pytest.raises(RecordIncomplete):
+        run(k)
+    k.close()  # writes no summary after the broken line
+    again = make(path)
+    assert recorded(again) == [1]
+    again.close()
+
+
+def test_a_refusal_does_not_stop_the_kernel(tmp_path):
+    k = make(tmp_path / "a.log")
+    assert run(k, text="forbidden")["transaction_status"] == "REJECTED"
+    assert run(k)["transaction_status"] == "COMMITTED"
     k.close()
