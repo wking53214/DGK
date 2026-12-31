@@ -52,7 +52,8 @@ you rely on the record for anything.
    map, or one whose keys are misspelled, is not read as a healthy system. Before
    this was fixed (EXECUTED 2026-11-18, at `e6874ba`), a missing reading was filled
    in with a healthy default, and an empty map, and a map holding only
-   `Latency: 9999`, were both COMMITTED.
+   `Latency: 9999`, were both COMMITTED. Text that is not a string is refused here
+   too (cause TEXT_INVALID), before the regime or the ledger changes.
 3. Places the system in an operating regime. It escalates at once and
    recovers only after three calm readings in a row.
 4. Screens the text. A request containing the word "forbidden" is refused. The
@@ -61,15 +62,15 @@ you rely on the record for anything.
 5. Rejects the request if a health limit is breached (latency above 500, abort
    rate above 0.25, retry rate `reentry_rate` above 2.0).
 6. Checks the invariants. The only invariant can never fail (see gaps).
-7. Commits the event to the ledger file.
-8. Checks the text for sycophantic phrasing and first-person identity
+7. Checks the text for sycophantic phrasing and first-person identity
    language, replaces a short list of jargon words, and deletes the phrases "I
    apologize", "I think" and "As an AI". Findings are recorded.
    Nothing is blocked on this step.
+8. Commits the event to the ledger file.
 9. Writes one signed, chained JSON line to the audit file.
 
 Every refusal writes a signed line with the caller, the reason, and a cause
-(IDENTITY, TELEMETRY_INVALID, PERIMETER, HEALTH_LIMIT, or MANIFEST). The same
+(IDENTITY, TELEMETRY_INVALID, TEXT_INVALID, PERIMETER, HEALTH_LIMIT, or MANIFEST). The same
 cause is returned to the caller as `refusal_cause`. A refused request writes
 nothing to the ledger.
 
@@ -94,10 +95,21 @@ The record is what a restart is built from.
 - **Ledger against trail.** On start, each commit the trail signed must be in
   the ledger with the same hash. A ledger that was cut back, or rewritten with
   a recomputed chain, is refused with `LedgerAuditMismatch`.
-- **Crash between ledger and audit.** One ledger commit with no audit line is
-  the commit a crash interrupted. It is written to the trail as
-  `reconciled_ledger_commit`. More than one is refused, because a crash cannot
-  produce that.
+- **Crash between ledger and audit.** One ledger commit with no audit line, the
+  newest of its partition, is the commit a crash interrupted. It is written to
+  the trail as `reconciled_ledger_commit`. More than one, or one with later
+  commits after it, is refused, because a crash cannot produce that.
+- **A gap from an older version.** Before 2026-12-31, text that was not a string
+  was committed and then crashed the call before the audit line was written, and
+  the next commit hid the gap from this check. A log with such a gap is now
+  refused with `LedgerAuditMismatch`, which names each partition and sequence
+  number. Look those commits up in the `.ledger` file. If they are yours, start
+  once with `Kernel(..., acknowledge_unrecorded=[("partition", 2)])`. Each is
+  written to the trail as `acknowledged_unrecorded_commit`, and later starts do
+  not need the argument. The regime replay cannot include their readings.
+- **A write that fails.** If a ledger or audit write fails partway (a full disk),
+  the call raises and every later one raises `RecordIncomplete`. Fix the cause
+  and start a new kernel; the checks above settle the one open commit.
 - **Half-written last line.** An unfinished last line in the audit file or the
   ledger file is cut off. Only a cut in the audit file is recorded, as
   `recovered_torn_tail`; a cut in the ledger file is not recorded (EXECUTED
@@ -215,6 +227,8 @@ reading the code.
 - Regime escalation and recovery, and the regime surviving a restart.
 - A commit, a refusal of each cause, and a health breach that writes nothing to the ledger.
 - A cut-back or rewritten ledger, a crash between ledger and audit, and a torn last line.
+- Input that cannot be recorded, a write that fails partway, and a missing audit line with
+  later commits after it (`tests/test_commit_and_record.py`).
 - The anchor catching a joint cut-back, and a failing anchor being recorded.
 - The unauthenticated flood being capped, and non-string credentials being refused.
 - EXECUTED 2026-11-18 at `e6874ba`, Python 3.13, fresh environments. The command under
