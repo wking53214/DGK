@@ -7,7 +7,7 @@ import math
 import os
 import threading
 import time
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Dict, Iterable, Mapping, Optional, Set, Tuple
 
 from .anchor import AnchorMismatch, HeadAnchor
 from .audit import AuditLog
@@ -89,6 +89,7 @@ class Kernel:
         key_path: Optional[str] = None,
         anchor: Optional[HeadAnchor] = None,
         refusal_budget: Optional[RefusalBudget] = None,
+        acknowledge_unrecorded: Iterable[Tuple[str, int]] = (),
     ) -> None:
         # No shared default: the old /tmp/gov4_central_ssot.log was readable
         # and pre-creatable by any local user. The caller (or DGK_AUDIT_LOG)
@@ -128,6 +129,9 @@ class Kernel:
         # Refusals from callers who failed the identity check are capped.
         self._identity_budget = refusal_budget or RefusalBudget()
         self.anchor = anchor
+        # (partition, sequence) of commits with no audit line that a person has
+        # reviewed. Each is written to the trail as acknowledged, once.
+        self._acknowledged = {(p, n) for p, n in acknowledge_unrecorded}
         try:
             self._restore_from_record()
         except Exception:
@@ -160,9 +164,10 @@ class Kernel:
         Catches a ledger that was rewritten or cut back while the trail still
         remembers the commits. A commit that reached the ledger just before a
         crash, with no audit line yet, is written to the trail now. More than
-        one is not a crash, so it is refused.
+        one, or one with later commits after it, is not a crash, so it is
+        refused unless the operator named it in ``acknowledge_unrecorded``.
         """
-        audited: Dict[str, int] = {}
+        audited: Set[Tuple[str, int]] = set()
         for record in records:
             partition = record.get("partition_id")
             sequence = record.get("stream_sequence_index")
@@ -176,25 +181,34 @@ class Kernel:
                     "was cut back or rewritten"
                 )
             self._check_reading_matches(partition, sequence, record.get("telemetry_reading"))
-            audited[partition] = max(sequence, audited.get(partition, 0))
+            audited.add((partition, sequence))
         missing = [
             (partition, sequence)
             for partition in self.ledger_store.partitions()
-            for sequence in range(
-                audited.get(partition, 0) + 1,
-                self.ledger_store.event_count(partition) + 1,
-            )
+            for sequence in range(1, self.ledger_store.event_count(partition) + 1)
+            if (partition, sequence) not in audited
         ]
-        if len(missing) > 1:
+        unexplained = [commit for commit in missing if commit not in self._acknowledged]
+        if len(unexplained) > 1 or any(
+            sequence != self.ledger_store.event_count(partition)
+            for partition, sequence in unexplained
+        ):
+            named = ", ".join(f"{_clip(p)!r} {n}" for p, n in unexplained[:5])
             raise LedgerAuditMismatch(
-                f"{len(missing)} ledger events have no audit record; at most "
-                "one can be the commit a crash interrupted"
+                f"{len(unexplained)} ledger events have no audit record ({named}"
+                f"{', ...' if len(unexplained) > 5 else ''}); at most one, the newest of "
+                "its partition, can be the commit a crash interrupted. Once reviewed, "
+                "name them in acknowledge_unrecorded= to put them on record"
             )
         for partition, sequence in missing:
             event = self.ledger_store.get_events_since(partition, sequence - 1)[0]
             self.audit_logger.append_record(
                 {
-                    "event": "reconciled_ledger_commit",
+                    "event": (
+                        "acknowledged_unrecorded_commit"
+                        if (partition, sequence) in self._acknowledged
+                        else "reconciled_ledger_commit"
+                    ),
                     "partition_id": partition,
                     "caller_id": event.provenance.actor_id,
                     "timestamp": time.time(),

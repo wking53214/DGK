@@ -4,7 +4,7 @@ from types import MappingProxyType
 
 import pytest
 
-from dgk import Kernel, RecordIncomplete
+from dgk import Kernel, LedgerAuditMismatch, Provenance, RecordIncomplete
 
 CALLER = "ops"
 TOKEN = "ops-token-" + "z" * 40
@@ -185,3 +185,73 @@ def test_a_refusal_does_not_stop_the_kernel(tmp_path):
     assert run(k, text="forbidden")["transaction_status"] == "REJECTED"
     assert run(k)["transaction_status"] == "COMMITTED"
     k.close()
+
+
+# ---- A missing audit line is found wherever it is -----------------------------
+
+
+def commit_without_a_line(kernel, partition="p"):
+    kernel.ledger_store.append_event(partition, "telemetry_update", OK, Provenance("ops", "m", "j"))
+
+
+def with_a_buried_gap(path):
+    """What the text check crash used to leave: commit 2 has no audit line and commit 3 does."""
+    k = make(path)
+    run(k)
+    commit_without_a_line(k)
+    run(k)
+    assert recorded(k) == [1, 3]
+    k.close()
+
+
+def test_a_gap_with_later_commits_after_it_is_refused(tmp_path):
+    with_a_buried_gap(tmp_path / "a.log")
+    for _ in range(2):  # refusing writes nothing, so the answer does not change
+        with pytest.raises(LedgerAuditMismatch, match=r"1 ledger events have no audit record \('p' 2\)"):
+            make(tmp_path / "a.log")
+
+
+def test_a_reviewed_gap_is_put_on_record_once(tmp_path):
+    path = tmp_path / "a.log"
+    with_a_buried_gap(path)
+    k = make(path, acknowledge_unrecorded=[("p", 2)])
+    last = k.audit_logger.replay_log_history()[-1]
+    assert last["event"] == "acknowledged_unrecorded_commit"
+    assert (last["partition_id"], last["stream_sequence_index"]) == ("p", 2)
+    assert last["blockchain_hash_head"] == k.ledger_store.hash_at("p", 2)
+    assert run(k)["ledger_sequence"] == 4
+    k.close()
+    count = len(open(path).read().splitlines())
+    make(path, acknowledge_unrecorded=[("p", 2)]).close()
+    make(path).close()  # and it is not needed again
+    assert len(open(path).read().splitlines()) == count
+
+
+def test_only_the_named_commits_are_acknowledged(tmp_path):
+    path = tmp_path / "a.log"
+    k = make(path)
+    run(k)
+    for partition in ("p", "p", "q"):
+        commit_without_a_line(k, partition)
+    k.close()
+    for named in ([], [("p", 2)], [("q", 1)], [("p", 9), ("other", 1)]):
+        with pytest.raises(LedgerAuditMismatch, match="at most one"):
+            make(path, acknowledge_unrecorded=named)
+    k = make(path, acknowledge_unrecorded=[("p", 2), ("p", 3)])
+    events = [r.get("event") for r in k.audit_logger.replay_log_history()]
+    assert events == [None, "acknowledged_unrecorded_commit", "acknowledged_unrecorded_commit",
+                      "reconciled_ledger_commit"]  # the one left over is a possible crash
+    k.close()
+
+
+def test_an_acknowledgement_does_not_excuse_a_rewritten_commit(tmp_path):
+    path = tmp_path / "a.log"
+    k = make(path)
+    run(k)
+    run(k)
+    k.close()
+    ledger = str(path) + ".ledger"
+    lines = open(ledger).read().splitlines()
+    open(ledger, "w").write(lines[0] + "\n")
+    with pytest.raises(LedgerAuditMismatch, match="cut back or rewritten"):
+        make(path, acknowledge_unrecorded=[("p", 2)])
