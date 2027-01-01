@@ -167,6 +167,18 @@ class AuditLog:
             raise
         self._last_signature = entry["signature"]
 
+    def sign_ledger_hash(self, event_hash: str) -> str:
+        """Sign one ledger event's chain hash, which covers the whole event, with the audit key."""
+        return sign_record({"signed": "dgk-ledger-event", "hash": event_hash}, self._key, keep_private=True)
+
+    def ledger_signature_valid(self, event_hash: str, signature: Any) -> bool:
+        """True if ``signature`` was made by ``sign_ledger_hash`` for this hash. Anything else is False."""
+        if not isinstance(signature, str):
+            return False
+        return hmac.compare_digest(
+            signature.encode("utf-8", "replace"), self.sign_ledger_hash(event_hash).encode()
+        )
+
     def close_stream(self) -> None:
         self.file_descriptor.close()
 

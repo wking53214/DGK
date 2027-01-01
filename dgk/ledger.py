@@ -75,11 +75,16 @@ class EventStore:
         self,
         hashing_strategy: Optional[HashChainStrategy] = None,
         path: Optional[str] = None,
+        signer: Optional[Callable[[str], str]] = None,
     ):
         self._partition_streams: Dict[str, List[Event]] = {}
         self._partition_heads: Dict[str, str] = {}
         self._partition_hashes: Dict[str, List[str]] = {}
+        self._partition_signatures: Dict[str, List[Any]] = {}
         self._hashing_strategy = hashing_strategy or Sha256Chain()
+        # Signs each event's hash. The chain needs no key, so without a signature
+        # anyone who can write the file can add an event that fits it.
+        self._signer = signer
         # With a path, every event is appended to an owner-only file, and the
         # file is verified and loaded on startup. Without one, the store is
         # memory only.
@@ -117,6 +122,7 @@ class EventStore:
             computed_hash = self._hashing_strategy.compute_hash(
                 genesis_hash, event_instance
             )
+            signature = self._signer(computed_hash) if self._signer else None
 
             if self._file is not None:
                 # Write first: if the write fails, nothing changes in memory.
@@ -131,11 +137,14 @@ class EventStore:
                     "justification": provenance.justification,
                     "hash": computed_hash,
                 }
+                if signature is not None:
+                    record["signature"] = signature
                 self._file.write(json.dumps(record, sort_keys=True) + "\n")
                 self._file.flush()
 
             stream.append(event_instance)
             self._partition_hashes.setdefault(entity_id, []).append(computed_hash)
+            self._partition_signatures.setdefault(entity_id, []).append(signature)
             self._partition_heads[entity_id] = computed_hash
             return event_instance, computed_hash
 
@@ -174,6 +183,13 @@ class EventStore:
         hashes = self._partition_hashes.get(entity_id, [])
         if 1 <= sequence_no <= len(hashes):
             return hashes[sequence_no - 1]
+        return None
+
+    def signature_at(self, entity_id: str, sequence_no: int) -> Any:
+        """The signature stored with one event, unchecked, or None if it has none."""
+        signatures = self._partition_signatures.get(entity_id, [])
+        if 1 <= sequence_no <= len(signatures):
+            return signatures[sequence_no - 1]
         return None
 
     def _repair_torn_tail(self) -> int:
@@ -221,6 +237,9 @@ class EventStore:
             self._partition_streams.setdefault(event.entity_id, []).append(event)
             self._partition_hashes.setdefault(event.entity_id, []).append(
                 record["hash"]
+            )
+            self._partition_signatures.setdefault(event.entity_id, []).append(
+                record.get("signature")
             )
         for entity_id in self._partition_streams:
             if not self.verify_chain(entity_id):
