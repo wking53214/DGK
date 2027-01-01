@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+from dataclasses import replace
 from threading import Lock
 from typing import Any, Dict, Tuple
 
@@ -88,8 +89,9 @@ def calculate_entropy(payload: TelemetryReading, ceilings: TelemetryLimits) -> f
         return 0.0
     entropy_accumulation = 0.0
     for probability in distribution_probabilities:
-        if probability > 0:
-            normalized_p = probability / probability_sum
+        normalized_p = probability / probability_sum
+        # A tiny share can round to zero, which has no logarithm.
+        if probability > 0 and normalized_p > 0:
             entropy_accumulation -= normalized_p * math.log2(normalized_p)
     return entropy_accumulation
 
@@ -143,6 +145,28 @@ def _require_finite_numbers(payload: TelemetryReading) -> None:
             raise ValueError(f"telemetry {name} is not a finite number: {value!r}")
 
 
+def _within_ceilings(
+    payload: TelemetryReading, ceilings: TelemetryLimits
+) -> TelemetryReading:
+    """The reading with each value held at its ceiling.
+
+    The statistics are shared by every partition and never forget a sample, so
+    one huge value would widen the normal range until nothing looked unusual.
+    """
+
+    def hold(value: float, ceiling: float) -> float:
+        return max(-ceiling, min(ceiling, value))
+
+    return replace(
+        payload,
+        latency=hold(payload.latency, ceilings.MAX_LATENCY_MS),
+        abort_rate=hold(payload.abort_rate, ceilings.MAX_ABORT_RATE),
+        reentry_rate=hold(payload.reentry_rate, ceilings.MAX_REENTRY_RATE),
+        load_depth=hold(payload.load_depth, ceilings.MAX_LOAD_DEPTH),
+        determinism_index=hold(payload.determinism_index, ceilings.MAX_DETERMINISM),
+    )
+
+
 class RegimeClassifier:
     """Resolves operational severity buckets using control theory equations."""
 
@@ -156,8 +180,10 @@ class RegimeClassifier:
         # later reading, so a real surge would read NOMINAL. The kernel validates at intake;
         # this covers a direct caller of the exported classifier.
         _require_finite_numbers(payload)
-        stats = self.analytics_orchestrator.register_payload(payload)
         ceilings = TelemetryLimits()
+        measured_latency = payload.latency
+        payload = _within_ceilings(payload, ceilings)
+        stats = self.analytics_orchestrator.register_payload(payload)
         computed_entropy = calculate_entropy(payload, ceilings)
         computed_energy = calculate_deviation_score(payload, stats, EnergyWeights())
 
@@ -177,7 +203,7 @@ class RegimeClassifier:
             )
 
         latency_mean, latency_std = stats["latency"]
-        if payload.latency > latency_mean + 2 * latency_std:
+        if measured_latency > latency_mean + 2 * latency_std:
             return Regime.TRANSIENT_SURGE, computed_entropy, computed_energy
 
         return Regime.NOMINAL, computed_entropy, computed_energy
