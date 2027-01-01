@@ -55,7 +55,10 @@ you rely on the record for anything.
    `Latency: 9999`, were both COMMITTED. Text that is not a string is refused here
    too (cause TEXT_INVALID), before the regime or the ledger changes.
 3. Places the system in an operating regime. It escalates at once and
-   recovers only after three calm readings in a row.
+   recovers only after three calm readings in a row. Each reading is held at its
+   ceiling (`TelemetryLimits`: latency 600, abort rate 1, retry rate 10, load
+   5000, determinism 1) before it reaches the running statistics, so one huge
+   value cannot hide later surges. The trail and the ledger keep the real value.
 4. Screens the text. A request containing the word "forbidden" is refused. The
    match survives case, invisible characters, lookalike Cyrillic and Greek
    letters, and punctuation or spaces inside the word.
@@ -91,7 +94,10 @@ The record is what a restart is built from.
   streak and the running statistics come back exactly, except that a
   `reconciled_ledger_commit` line (below) carries no reading, so that one reading
   is not replayed. A trail written before
-  this existed has no readings, and its kernel starts in NOMINAL.
+  this existed has no readings, and its kernel starts in NOMINAL. Ceilings apply
+  to the replay too: a log that holds a reading above one, written before
+  ceilings existed, recovers on restart, and its regime can then differ from the
+  one it last recorded.
 - **Ledger against trail.** On start, each commit the trail signed must be in
   the ledger with the same hash. A ledger that was cut back, or rewritten with
   a recomputed chain, is refused with `LedgerAuditMismatch`.
@@ -203,6 +209,12 @@ reading the code.
   never sets the system status. The classifier can return the top regime,
   `ANOMALOUS_DRIFT` (EXECUTED 2026-12-10 at `39e493b`), but that does not reach
   the invariant.
+- All partitions share one set of running statistics, and refused readings count
+  in it. One extreme reading no longer hides a later surge, but an authorized
+  caller who repeats them can, mostly while the kernel has seen few readings:
+  five at every ceiling, then 30 normal ones, hid a surge that is otherwise
+  reported as `ANOMALOUS_DRIFT`. After 300 normal readings, 20 did not. The regime
+  is a signal and blocks no commit. Statistics per partition would close this.
 - The text check is advisory. It records findings but blocks nothing.
 
 **Text checks**
