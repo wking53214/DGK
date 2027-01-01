@@ -100,7 +100,9 @@ class Kernel:
         self.audit_logger = AuditLog(log_path, key_path)
         # Empty by default: no caller can act until one is registered.
         self.callers = callers or CallerRegistry()
-        self.ledger_store = EventStore(path=log_path + ".ledger")
+        self.ledger_store = EventStore(
+            path=log_path + ".ledger", signer=self.audit_logger.sign_ledger_hash
+        )
         self.state_reducer = StateReducer()
         self.materialization_runtime = StateMaterializer(
             self.ledger_store, self.state_reducer
@@ -163,9 +165,10 @@ class Kernel:
 
         Catches a ledger that was rewritten or cut back while the trail still
         remembers the commits. A commit that reached the ledger just before a
-        crash, with no audit line yet, is written to the trail now. More than
-        one, or one with later commits after it, is not a crash, so it is
-        refused unless the operator named it in ``acknowledge_unrecorded``.
+        crash, with no audit line yet, is written to the trail now. One that is
+        not signed with the audit key did not come from this kernel. More than
+        one, or one with later commits after it, is not a crash. Both are
+        refused unless the operator named them in ``acknowledge_unrecorded``.
         """
         audited: Set[Tuple[str, int]] = set()
         for record in records:
@@ -189,6 +192,15 @@ class Kernel:
             if (partition, sequence) not in audited
         ]
         unexplained = [commit for commit in missing if commit not in self._acknowledged]
+        unsigned = [commit for commit in unexplained if not self._signed_by_kernel(*commit)]
+        if unsigned:
+            named = ", ".join(f"{_clip(p)!r} {n}" for p, n in unsigned[:5])
+            raise LedgerAuditMismatch(
+                f"{len(unsigned)} ledger events have no audit record and are not signed with the "
+                f"audit key ({named}{', ...' if len(unsigned) > 5 else ''}); someone without the key "
+                "added them, or a version of DGK that did not sign the ledger wrote them. Only if "
+                "review shows they are yours, name them in acknowledge_unrecorded= to put them on record"
+            )
         if len(unexplained) > 1 or any(
             sequence != self.ledger_store.event_count(partition)
             for partition, sequence in unexplained
@@ -216,8 +228,15 @@ class Kernel:
                         partition, sequence
                     ),
                     "stream_sequence_index": sequence,
+                    "ledger_signature_valid": self._signed_by_kernel(partition, sequence),
                 }
             )
+
+    def _signed_by_kernel(self, partition: str, sequence: int) -> bool:
+        return self.audit_logger.ledger_signature_valid(
+            self.ledger_store.hash_at(partition, sequence),
+            self.ledger_store.signature_at(partition, sequence),
+        )
 
     def _check_reading_matches(self, partition, sequence, reading) -> None:
         """Older ledger events were hashed with rounded numbers, so a change past the sixth place kept their chain

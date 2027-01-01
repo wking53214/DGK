@@ -99,14 +99,23 @@ The record is what a restart is built from.
   newest of its partition, is the commit a crash interrupted. It is written to
   the trail as `reconciled_ledger_commit`. More than one, or one with later
   commits after it, is refused, because a crash cannot produce that.
+- **An event this kernel did not write.** Each ledger line is signed with the
+  audit key. An event that has no audit line and no valid signature is refused
+  with `LedgerAuditMismatch`, so someone who can write the ledger file but lacks
+  the key cannot get an event onto the trail. Lines written before signing was
+  added have no signature and need none, because the trail already accounts for
+  them. The exception is a crash of that older version just before the upgrade:
+  its one open commit is refused too. Review it, and if it is yours, name it in
+  `acknowledge_unrecorded=` as described next.
 - **A gap from an older version.** Before 2026-12-31, text that was not a string
   was committed and then crashed the call before the audit line was written, and
   the next commit hid the gap from this check. A log with such a gap is now
   refused with `LedgerAuditMismatch`, which names each partition and sequence
   number. Look those commits up in the `.ledger` file. If they are yours, start
   once with `Kernel(..., acknowledge_unrecorded=[("partition", 2)])`. Each is
-  written to the trail as `acknowledged_unrecorded_commit`, and later starts do
-  not need the argument. The regime replay cannot include their readings.
+  written to the trail as `acknowledged_unrecorded_commit`, with
+  `ledger_signature_valid` saying whether the audit key signed it, and later
+  starts do not need the argument. The regime replay cannot include their readings.
 - **A write that fails.** If a ledger or audit write fails partway (a full disk),
   the call raises and every later one raises `RecordIncomplete`. Fix the cause
   and start a new kernel; the checks above settle the one open commit.
@@ -155,11 +164,14 @@ reading the code.
   almost nothing.
 - Cutting back the newest audit line alone looks the same as the interrupted
   commit above, so it is reconciled, not refused. Two or more are refused.
+  The commit itself cannot be swapped for another: its signature would not match.
 - The audit key sits on the same machine as the trail. Anyone who can read
   the key can forge new records, so the trail proves tampering only against
   someone who lacks the key. Use `key_path` to keep the key elsewhere.
 - The ledger's own chain is unkeyed SHA-256. Its protection against a rewrite
-  comes from the signed audit trail, as described above.
+  comes from the signed audit trail, as described above. The signature on a
+  ledger line is checked only when the trail has no line for that event. It does
+  not name the log it belongs to, so give each log its own key.
 - A refusal summary that has not been written when the process dies is lost.
   The individual lines up to the budget are not.
 - The signature on an audit line now covers every field, including one whose
@@ -293,7 +305,7 @@ kernel.close()
 Checked 2026-12-09 by running a commit and a refusal in a throwaway directory. One `log_path` gives three files, all created owner-only (0600):
 
 - `<log_path>`: the audit trail, one JSON line per record, with `prev_signature`, `signature`, `signature_algorithm` (`hmac-sha256`) and `key_id`. A commit line also holds `caller_id`, `partition_id`, `stream_sequence_index`, `blockchain_hash_head`, `operational_regime`, `boundary_pass`, `boundary_faults`, `linguistic_anomalies`, `telemetry_reading` and `timestamp`. A refusal line holds `event` (`refused`), `caller_id`, `partition_id`, `timestamp`, `cause` and `reason` instead, plus `telemetry_reading` when a reading was classified.
-- `<log_path>.ledger`: the hash-chained event file, one JSON line per event (`sequence_no`, `entity_id`, `actor_id`, `event_type`, `delta`, `hash`, and others). The `delta` is the telemetry map as committed.
+- `<log_path>.ledger`: the hash-chained event file, one JSON line per event (`sequence_no`, `entity_id`, `actor_id`, `event_type`, `delta`, `hash`, `signature`, and others). The `delta` is the telemetry map as committed.
 - `<log_path>.key`: the audit signing key, created on first use. Pass `key_path=` to keep it elsewhere.
 
 A committed transaction returns `transaction_status` `COMMITTED`, `scrubbed_text`, `compliance_anomalies`, `stability_profile`, `ledger_sequence` and `block_hash`. A refusal returns `transaction_status` `REJECTED`, `exception_details` and `refusal_cause` (for example `TELEMETRY_INVALID` for an empty map).
